@@ -157,19 +157,6 @@ fn scaled(value: i32, dpi: i32) -> i32 {
     value * dpi / 96
 }
 
-fn dbg_log(message: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::var_os("LOCALAPPDATA").map(|v| {
-            std::path::PathBuf::from(v).join("ChargerWatch").join("debug.log")
-        }).unwrap_or_else(|| std::path::PathBuf::from("cw-debug.log")))
-    {
-        use std::io::Write as _;
-        let _ = writeln!(file, "{message}");
-    }
-}
-
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -229,7 +216,6 @@ fn main() {
                 window_class.style = CS_HREDRAW | CS_VREDRAW;
             }
             let atom = RegisterClassW(&window_class);
-            dbg_log(&format!("register[{index}] atom={atom}"));
         }
 
         let flyout = create_window(
@@ -711,11 +697,7 @@ fn ensure_strip() {
             );
             let (created, layered) = match created {
                 Ok(window) => (Ok(window), true),
-                Err(error) => {
-                    dbg_log(&format!(
-                        "layered strip failed: {error:?} last={:?}",
-                        error.code()
-                    ));
+                Err(_error) => {
                     (
                         CreateWindowExW(
                             WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -737,10 +719,6 @@ fn ensure_strip() {
             };
             match created {
                 Ok(window) => {
-                    dbg_log(&format!(
-                        "strip created hwnd={:?} layered={layered}",
-                        window.0
-                    ));
                     app.strip = window.0 as usize;
                     app.layered = layered;
                     app.strip_parent = bar.0 as usize;
@@ -748,7 +726,6 @@ fn ensure_strip() {
                     SetTimer(Some(window), TIMER_ID, 1000, None);
                 }
                 Err(error) => {
-                    dbg_log(&format!("strip create failed: {error:?} code={:?}", error.code()));
                     return;
                 }
             }
@@ -894,21 +871,14 @@ fn toggle_flyout() {
     let flyout_hwnd = hwnd(lock().flyout);
     unsafe {
         if flyout_hwnd.0.is_null() {
-            dbg_log("toggle_flyout: flyout hwnd null");
             return;
         }
         if IsWindowVisible(flyout_hwnd).as_bool() {
-            dbg_log("toggle_flyout: hide");
             let _ = ShowWindow(flyout_hwnd, SW_HIDE);
         } else {
-            dbg_log("toggle_flyout: show");
             position_flyout();
             let _ = ShowWindow(flyout_hwnd, SW_SHOWNOACTIVATE);
             let _ = SetForegroundWindow(flyout_hwnd);
-            dbg_log(&format!(
-                "toggle_flyout: visible now={}",
-                IsWindowVisible(flyout_hwnd).as_bool()
-            ));
         }
     }
 }
@@ -925,10 +895,6 @@ fn set_view(view: View) {
             let _ = InvalidateRect(Some(flyout_hwnd), None, true.into());
         }
     }
-}
-
-fn view_height(view: View) -> i32 {
-    fly_height(view)
 }
 
 fn handle_action(action: Action) {
@@ -1241,129 +1207,8 @@ fn paint_footer(painter: &Painter, fonts: (HFONT, HFONT)) {
     }
 }
 
-fn paint_main(painter: &Painter, app: &App, fonts: (HFONT, HFONT, HFONT)) {
-    let (title_font, value_font, small_font) = fonts;
-    paint_header(painter, "ChargerWatch", app.pinned, (title_font, small_font));
-    let sample = app.sample.clone().unwrap_or_default();
-    let sign = if sample.charge_mw > 0 { "+" } else if sample.charge_mw < 0 { "-" } else { "" };
-    let state = if sample.charging() {
-        "Charging"
-    } else if sample.discharging() {
-        "Discharging"
-    } else if sample.ac_online {
-        "On AC"
-    } else {
-        "Idle"
-    };
-    let rows: [(i32, &str, String, String); 5] = [
-        (
-            0,
-            "Power",
-            format!("{}{} W", sign, telemetry::format_watts(sample.charge_mw)),
-            state.to_string(),
-        ),
-        (
-            1,
-            "Battery",
-            format!("{}%", sample.percent),
-            sample
-                .health_percent()
-                .map(|h| format!("Health {h:.0}%"))
-                .unwrap_or_default(),
-        ),
-        (
-            2,
-            "Temperature",
-            sample
-                .temp_c
-                .map(|t| format!("{t:.1}°C"))
-                .unwrap_or_else(|| "Not available".to_string()),
-            if sample.temp_c.is_none() { "LibreHardwareMonitor".to_string() } else { String::new() },
-        ),
-        (
-            3,
-            "Charger",
-            if app.settings.adapter_watts > 0 {
-                format!("{} W adapter", app.settings.adapter_watts)
-            } else if app.peak_charge_mw > 0 {
-                format!("~{} W adapter", telemetry::format_watts(app.peak_charge_mw))
-            } else {
-                "Learning…".to_string()
-            },
-            if sample.ac_online { "Plugged in".to_string() } else { "Unplugged".to_string() },
-        ),
-        (
-            4,
-            "Last spike",
-            app.spikes
-                .front()
-                .map(|s| format!("{:+.1} W", f64::from(s.deviation_mw) / 1000.0))
-                .unwrap_or_else(|| "None".to_string()),
-            app.spikes
-                .front()
-                .map(|s| clock_text(s.t_ms))
-                .unwrap_or_default(),
-        ),
-    ];
-    for (index, label, value, right) in &rows {
-        let area = main_row_rect(*index);
-        painter.text(16, area.top + 8, label, [136, 136, 136], small_font);
-        painter.text(16, area.top + 28, value, [255, 255, 255], value_font);
-        if !right.is_empty() {
-            let w = painter.text_width(right, small_font);
-            painter.text(
-                area.right - 16 - w,
-                area.top + 32,
-                right,
-                [136, 136, 136],
-                small_font,
-            );
-        }
-        if *index < 4 {
-            painter.divider(area.bottom);
-        }
-    }
-    paint_footer(painter, (title_font, small_font));
-}
-
 fn toggle_word(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
-}
-
-fn paint_settings(painter: &Painter, app: &App, fonts: (HFONT, HFONT, HFONT)) {
-    let (title_font, _value_font, small_font) = fonts;
-    // Header with back handled by caller-independent layout: title + pin.
-    paint_header(painter, "Settings", app.pinned, (title_font, small_font));
-    let rows: [(&str, String); 6] = [
-        ("Show widget on", format!("Primary · {}", app.settings.placement.label())),
-        ("Show on the taskbar", toggle_word(app.settings.show_strip).to_string()),
-        ("Start with Windows", toggle_word(app.autostart).to_string()),
-        ("Spike alerts", toggle_word(app.settings.notify_spikes).to_string()),
-        ("Spike threshold", format!("{:.0} W", app.settings.spike_threshold_w)),
-        (
-            "Adapter",
-            if app.settings.adapter_watts == 0 {
-                "Auto (learned)".to_string()
-            } else {
-                format!("{} W", app.settings.adapter_watts)
-            },
-        ),
-    ];
-    for (i, (label, value)) in rows.iter().enumerate() {
-        let area = set_row_rect(i as i32);
-        painter.text(16, area.top + 16, label, [255, 255, 255], small_font);
-        let w = painter.text_width(value, small_font);
-        painter.text(
-            area.right - 16 - w,
-            area.top + 16,
-            value,
-            ACCENT,
-            small_font,
-        );
-        if i < 5 {
-            painter.divider(area.bottom);
-        }
-    }
 }
 
 fn paint_placement(painter: &Painter, app: &App, fonts: (HFONT, HFONT, HFONT)) {
@@ -1397,104 +1242,6 @@ fn metric_values(points: &[Point], metric: Metric) -> Vec<Option<f64>> {
             Metric::Temperature => p.temp_c,
         })
         .collect()
-}
-
-fn paint_history(painter: &Painter, app: &App, metric: Metric, fonts: (HFONT, HFONT, HFONT)) {
-    let (title_font, _value_font, small_font) = fonts;
-    let title = match metric {
-        Metric::Power => "Power history",
-        Metric::Battery => "Battery history",
-        Metric::Temperature => "Temperature history",
-    };
-    painter.text(76, 14, title, [255, 255, 255], title_font);
-    painter.text(16, 16, "< Back", [187, 187, 187], small_font);
-    painter.divider(HEADER_H);
-
-    for (i, label) in ["Day", "Week", "Month"].iter().enumerate() {
-        let area = tab_rect(i as i32);
-        let selected = app.range as u8 == i as u8;
-        painter.fill(&area, if selected { CASCADE_BG } else { BG });
-        let w = painter.text_width(label, small_font);
-        painter.text(
-            area.left + (area.right - area.left - w) / 2,
-            area.top + 8,
-            label,
-            if selected { ACCENT } else { [136, 136, 136] },
-            small_font,
-        );
-    }
-
-    let now = app.sample.as_ref().map(|s| s.t_ms).unwrap_or(0);
-    let points = match app.range {
-        Range::Day => app.history.since(now.saturating_sub(24 * 60 * 60 * 1000)),
-        Range::Week => app.history.long_since(now.saturating_sub(7 * 24 * 60 * 60 * 1000)),
-        Range::Month => app.history.long_since(now.saturating_sub(30 * 24 * 60 * 60 * 1000)),
-    };
-    let values = metric_values(&points, metric);
-    let present: Vec<f64> = values.iter().flatten().copied().collect();
-
-    let chart = rect(16, HEADER_H + 44, FLY_W - 32, 230);
-    painter.fill(&chart, BG);
-    if present.is_empty() {
-        painter.text(
-            chart.left + 12,
-            chart.top + 12,
-            "No data in this range yet.",
-            [136, 136, 136],
-            small_font,
-        );
-    } else {
-        let min_v = present.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_v = present.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let (lo, hi) = range_bounds(metric, min_v, max_v);
-        // Grid lines at quartiles.
-        for q in 0..=4 {
-            let y = chart.top + (chart.bottom - chart.top) * q / 4;
-            painter.fill(&RECT { left: chart.left, top: y, right: chart.right, bottom: y + 1 }, DIVIDER);
-        }
-        let color = match metric {
-            Metric::Power => ACCENT,
-            Metric::Battery => [119, 170, 255],
-            Metric::Temperature => ORANGE,
-        };
-        unsafe {
-            let pen = CreatePen(PS_SOLID, 2, rgb_arr(color));
-            let old_pen = SelectObject(painter.hdc, pen.into());
-            let mut started = false;
-            let n = values.len();
-            let step = (n / ((chart.right - chart.left) as usize).max(1)).max(1);
-            for (i, value) in values.iter().enumerate().step_by(step) {
-                let Some(v) = value else { continue };
-                let x = chart.left + (i as i32 * (chart.right - chart.left)) / (n.saturating_sub(1).max(1) as i32);
-                let frac = ((v - lo) / (hi - lo).max(f64::EPSILON)).clamp(0.0, 1.0);
-                let y = chart.bottom - (frac * f64::from(chart.bottom - chart.top)) as i32;
-                if started {
-                    LineTo(painter.hdc, x, y);
-                } else {
-                    MoveToEx(painter.hdc, x, y, None);
-                    started = true;
-                }
-            }
-            SelectObject(painter.hdc, old_pen);
-            let _ = DeleteObject(pen.into());
-        }
-        let avg = present.iter().sum::<f64>() / present.len() as f64;
-        let (unit, fmt): (&str, fn(f64) -> String) = match metric {
-            Metric::Power => ("W", |v| format!("{v:+.1} W")),
-            Metric::Battery => ("%", |v| format!("{v:.0}%")),
-            Metric::Temperature => ("°C", |v| format!("{v:.1}°C")),
-        };
-        let _ = unit;
-        let current = present.last().copied().unwrap_or(avg);
-        let stats = format!(
-            "Now {}  ·  Min {}  ·  Avg {}  ·  Max {}",
-            fmt(current),
-            fmt(min_v),
-            fmt(avg),
-            fmt(max_v)
-        );
-        painter.text(chart.left, chart.bottom + 12, &stats, [187, 187, 187], small_font);
-    }
 }
 
 fn range_bounds(metric: Metric, min_v: f64, max_v: f64) -> (f64, f64) {
@@ -1833,7 +1580,6 @@ unsafe extern "system" fn strip_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            dbg_log("strip LBUTTONDOWN");
             toggle_flyout();
             lock().strip_click_suppress = true;
             LRESULT(0)
@@ -1902,7 +1648,6 @@ unsafe extern "system" fn flyout_proc(
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            dbg_log(&format!("flyout WM_ACTIVATE wparam={}", wparam.0 & 0xFFFF));
             if wparam.0 & 0xFFFF == WA_INACTIVE as usize && !lock().pinned {
                 let _ = ShowWindow(window, SW_HIDE);
             }
