@@ -640,7 +640,7 @@ fn paint_strip_plain(window: HWND) {
         let mut client = RECT::default();
         let _ = GetClientRect(window, &mut client);
         let sample = lock().sample.clone().unwrap_or_default();
-        let parent = GetParent(window);
+        let parent = GetParent(window).unwrap_or_default();
         let bounds = lock().strip_bounds.map(|(x, y, w, h)| RECT {
             left: x,
             top: y,
