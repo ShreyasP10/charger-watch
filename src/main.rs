@@ -214,16 +214,22 @@ fn main() {
             (w!("ChargerWatchStrip"), strip_proc),
             (w!("ChargerWatchFlyout"), flyout_proc),
         ];
-        for (class, proc) in procs {
-            let window_class = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
+        for (index, (class, proc)) in procs.into_iter().enumerate() {
+            let mut window_class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance.into(),
                 lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 ..Default::default()
             };
+            if index == 0 {
+                // Strip class mirrors Wireless Battery's taskbar view class.
+                window_class.hbrBackground = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+            } else {
+                window_class.style = CS_HREDRAW | CS_VREDRAW;
+            }
             let atom = RegisterClassW(&window_class);
-            dbg_log(&format!("register atom={atom}"));
+            dbg_log(&format!("register[{index}] atom={atom}"));
         }
 
         let flyout = create_window(
@@ -881,14 +887,21 @@ fn toggle_flyout() {
     let flyout_hwnd = hwnd(lock().flyout);
     unsafe {
         if flyout_hwnd.0.is_null() {
+            dbg_log("toggle_flyout: flyout hwnd null");
             return;
         }
         if IsWindowVisible(flyout_hwnd).as_bool() {
+            dbg_log("toggle_flyout: hide");
             let _ = ShowWindow(flyout_hwnd, SW_HIDE);
         } else {
+            dbg_log("toggle_flyout: show");
             position_flyout();
             let _ = ShowWindow(flyout_hwnd, SW_SHOWNOACTIVATE);
             let _ = SetForegroundWindow(flyout_hwnd);
+            dbg_log(&format!(
+                "toggle_flyout: visible now={}",
+                IsWindowVisible(flyout_hwnd).as_bool()
+            ));
         }
     }
 }
@@ -1813,6 +1826,7 @@ unsafe extern "system" fn strip_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            dbg_log("strip LBUTTONDOWN");
             toggle_flyout();
             lock().strip_click_suppress = true;
             LRESULT(0)
@@ -1881,6 +1895,7 @@ unsafe extern "system" fn flyout_proc(
             LRESULT(0)
         }
         WM_ACTIVATE => {
+            dbg_log(&format!("flyout WM_ACTIVATE wparam={}", wparam.0 & 0xFFFF));
             if wparam.0 & 0xFFFF == WA_INACTIVE as usize && !lock().pinned {
                 let _ = ShowWindow(window, SW_HIDE);
             }
