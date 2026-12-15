@@ -190,13 +190,14 @@ fn main() {
         }));
 
         let instance = GetModuleHandleW(None).unwrap_or_default();
-        for (class, proc) in [
+        let procs: [(windows::core::PCWSTR, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT); 2] = [
             (w!("ChargerWatchStrip"), strip_proc),
             (w!("ChargerWatchFlyout"), flyout_proc),
-        ] {
+        ];
+        for (class, proc) in procs {
             let window_class = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: proc,
+                lpfnWndProc: Some(proc),
                 hInstance: instance.into(),
                 lpszClassName: class,
                 ..Default::default()
@@ -962,7 +963,7 @@ fn hit_rows(view: View) -> Vec<(RECT, Action)> {
         View::Placement => {
             hits.push((rect(8, 10, 64, 32), Action::Back));
             for (i, placement) in [Placement::Left, Placement::Right, Placement::Off].into_iter().enumerate() {
-                hits.push((set_row_rect(i + 1), Action::SetPlacement(placement)));
+                hits.push((set_row_rect(i as i32 + 1), Action::SetPlacement(placement)));
             }
         }
         View::History(_) => {
@@ -1793,7 +1794,7 @@ fn show_exit_menu(strip: HWND) {
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         if let Ok(menu) = CreatePopupMenu() {
-            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT_ID as i32, w!("Exit"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT_ID, w!("Exit"));
             let _ = SetForegroundWindow(strip);
             let _ = TrackPopupMenu(
                 menu,
