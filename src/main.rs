@@ -124,6 +124,7 @@ struct App {
     range: Range,
     pinned: bool,
     strip: usize,
+    layered: bool,
     flyout: usize,
     strip_parent: usize,
     strip_bounds: Option<(i32, i32, i32, i32)>,
@@ -196,6 +197,7 @@ fn main() {
             range: Range::Day,
             pinned: false,
             strip: 0,
+            layered: false,
             flyout: 0,
             strip_parent: 0,
             strip_bounds: None,
@@ -218,7 +220,8 @@ fn main() {
                 lpszClassName: class,
                 ..Default::default()
             };
-            RegisterClassW(&window_class);
+            let atom = RegisterClassW(&window_class);
+            dbg_log(&format!("register atom={atom}"));
         }
 
         let flyout = create_window(
@@ -534,53 +537,7 @@ fn render_strip(window: HWND, size: SIZE, dpi: i32, sample: &Sample, dark_glyphs
             let _ = PatBlt(memory, 0, 0, size.cx, size.cy, BLACKNESS);
             let font = make_font(-scaled(13, dpi), 600);
             let previous_font = SelectObject(memory, font.into());
-            SetBkMode(memory, TRANSPARENT);
-            SetTextColor(memory, COLORREF(0x00ff_ffff));
-
-            let s = |v: i32| scaled(v, dpi);
-            let cy = size.cy / 2;
-            // Battery outline glyph with fill portion.
-            let (gx, gw, gh) = (s(3), s(22), s(11));
-            let gy = cy - gh / 2;
-            let pen = CreatePen(PS_SOLID, 1, COLORREF(0x00ff_ffff));
-            let old_pen = SelectObject(memory, pen.into());
-            let brush = SelectObject(memory, GetStockObject(NULL_BRUSH).into());
-            let _ = Rectangle(memory, gx, gy, gx + gw, gy + gh);
-            SelectObject(memory, brush);
-            SelectObject(memory, old_pen);
-            let _ = DeleteObject(pen.into());
-            let fill_w = (gw - s(4)) * sample.percent.clamp(0, 100) / 100;
-            if fill_w > 0 {
-                let fill_brush = CreateSolidBrush(COLORREF(0x00ff_ffff));
-                let old_brush = SelectObject(memory, fill_brush.into());
-                let _ = FillRect(
-                    memory,
-                    &RECT { left: gx + s(2), top: gy + s(2), right: gx + s(2) + fill_w, bottom: gy + gh - s(2) },
-                    fill_brush,
-                );
-                SelectObject(memory, old_brush);
-                let _ = DeleteObject(fill_brush.into());
-            }
-            let nub_brush = CreateSolidBrush(COLORREF(0x00ff_ffff));
-            let _ = FillRect(
-                memory,
-                &RECT { left: gx + gw, top: cy - s(3), right: gx + gw + s(2), bottom: cy + s(3) },
-                nub_brush,
-            );
-            let _ = DeleteObject(nub_brush.into());
-            if sample.charging() {
-                let bolt_x = gx + gw + s(4);
-                let bolt_y = cy - s(5);
-                let points = [(3, 0), (0, 5), (3, 5), (1, 10), (7, 4), (4, 4), (6, 0)]
-                    .map(|(x, y)| POINT { x: bolt_x + s(x), y: bolt_y + s(y) });
-                let brush = SelectObject(memory, GetStockObject(WHITE_BRUSH));
-                let pen = SelectObject(memory, GetStockObject(NULL_PEN));
-                let _ = Polygon(memory, &points);
-                let _ = SelectObject(memory, pen);
-                let _ = SelectObject(memory, brush);
-            }
-            let value: Vec<u16> = telemetry::strip_line(sample).encode_utf16().collect();
-            let _ = TextOutW(memory, gx + gw + s(10), cy - s(7), &value);
+            draw_strip_glyphs(memory, size, dpi, sample, COLORREF(0x00ff_ffff));
 
             let _ = GdiFlush();
             let tint = strip_tint(sample, dark_glyphs);
@@ -624,6 +581,93 @@ fn render_strip(window: HWND, size: SIZE, dpi: i32, sample: &Sample, dark_glyphs
     }
 }
 
+/// Draws the battery glyph + strip text in `ink` on any DC (layered memory
+/// DC with white ink, or a plain window DC with the tinted ink).
+fn draw_strip_glyphs(hdc: HDC, size: SIZE, dpi: i32, sample: &Sample, ink: COLORREF) {
+    unsafe {
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, ink);
+        let s = |v: i32| scaled(v, dpi);
+        let cy = size.cy / 2;
+        let (gx, gw, gh) = (s(3), s(22), s(11));
+        let gy = cy - gh / 2;
+        let pen = CreatePen(PS_SOLID, 1, ink);
+        let old_pen = SelectObject(hdc, pen.into());
+        let brush = SelectObject(hdc, GetStockObject(NULL_BRUSH).into());
+        let _ = Rectangle(hdc, gx, gy, gx + gw, gy + gh);
+        SelectObject(hdc, brush);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(pen.into());
+        let fill_w = (gw - s(4)) * sample.percent.clamp(0, 100) / 100;
+        if fill_w > 0 {
+            let fill_brush = CreateSolidBrush(ink);
+            let old_brush = SelectObject(hdc, fill_brush.into());
+            let _ = FillRect(
+                hdc,
+                &RECT { left: gx + s(2), top: gy + s(2), right: gx + s(2) + fill_w, bottom: gy + gh - s(2) },
+                fill_brush,
+            );
+            SelectObject(hdc, old_brush);
+            let _ = DeleteObject(fill_brush.into());
+        }
+        let nub_brush = CreateSolidBrush(ink);
+        let _ = FillRect(
+            hdc,
+            &RECT { left: gx + gw, top: cy - s(3), right: gx + gw + s(2), bottom: cy + s(3) },
+            nub_brush,
+        );
+        let _ = DeleteObject(nub_brush.into());
+        if sample.charging() {
+            let bolt_x = gx + gw + s(4);
+            let bolt_y = cy - s(5);
+            let points = [(3, 0), (0, 5), (3, 5), (1, 10), (7, 4), (4, 4), (6, 0)]
+                .map(|(x, y)| POINT { x: bolt_x + s(x), y: bolt_y + s(y) });
+            let brush = SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+            let pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+            let _ = Polygon(hdc, &points);
+            let _ = SelectObject(hdc, pen);
+            let _ = SelectObject(hdc, brush);
+        }
+        let value: Vec<u16> = telemetry::strip_line(sample).encode_utf16().collect();
+        let _ = TextOutW(hdc, gx + gw + s(10), cy - s(7), &value);
+    }
+}
+
+fn paint_strip_plain(window: HWND) {
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let hdc = BeginPaint(window, &mut paint);
+        let mut client = RECT::default();
+        let _ = GetClientRect(window, &mut client);
+        let sample = lock().sample.clone().unwrap_or_default();
+        let parent = GetParent(window);
+        let bounds = lock().strip_bounds.map(|(x, y, w, h)| RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        });
+        let dark = bounds.map_or(false, |b| dark_glyphs_for(parent, b));
+        let brush = CreateSolidBrush(if dark { rgb_arr([235, 235, 235]) } else { rgb_arr([24, 24, 24]) });
+        FillRect(hdc, &client, brush);
+        let _ = DeleteObject(brush.into());
+        let dpi = GetDpiForWindow(window) as i32;
+        let dpi = if dpi <= 0 { 96 } else { dpi };
+        let font = make_font(-scaled(13, dpi), 600);
+        let old_font = SelectObject(hdc, font.into());
+        draw_strip_glyphs(
+            hdc,
+            SIZE { cx: client.right - client.left, cy: client.bottom - client.top },
+            dpi,
+            &sample,
+            rgb_arr(strip_tint(&sample, dark)),
+        );
+        SelectObject(hdc, old_font);
+        let _ = DeleteObject(font.into());
+        EndPaint(window, &paint);
+    }
+}
+
 /// Creates/repositions the embedded strip; hides it when placement is Off,
 /// the strip is disabled, or the taskbar shape is unsupported (vertical).
 fn ensure_strip() {
@@ -657,10 +701,40 @@ fn ensure_strip() {
                 instance.map(|h| h.into()),
                 None,
             );
+            let (created, layered) = match created {
+                Ok(window) => (Ok(window), true),
+                Err(error) => {
+                    dbg_log(&format!(
+                        "layered strip failed: {error:?} last={:?}",
+                        error.code()
+                    ));
+                    (
+                        CreateWindowExW(
+                            WS_EX_NOACTIVATE,
+                            w!("ChargerWatchStrip"),
+                            None,
+                            WS_CHILD,
+                            0,
+                            0,
+                            0,
+                            0,
+                            Some(bar),
+                            None,
+                            instance.map(|h| h.into()),
+                            None,
+                        ),
+                        false,
+                    )
+                }
+            };
             match created {
                 Ok(window) => {
-                    dbg_log(&format!("strip created hwnd={:?}", window.0));
+                    dbg_log(&format!(
+                        "strip created hwnd={:?} layered={layered}",
+                        window.0
+                    ));
                     app.strip = window.0 as usize;
+                    app.layered = layered;
                     app.strip_parent = bar.0 as usize;
                     app.strip_bounds = None;
                     SetTimer(Some(window), TIMER_ID, 1000, None);
@@ -724,10 +798,14 @@ fn ensure_strip() {
             let _ = SetWindowPos(strip, Some(HWND_TOP), local_x, 0, width, bar_h, SWP_NOACTIVATE);
             lock().strip_bounds = Some(bounds);
         }
-        if render_strip(strip, size, dpi, &sample, dark) {
-            let _ = ShowWindow(strip, SW_SHOWNOACTIVATE);
+        let shown = if lock().layered {
+            render_strip(strip, size, dpi, &sample, dark)
         } else {
-            dbg_log(&format!("render_strip false size={size:?} dpi={dpi} bounds={bounds:?}"));
+            let _ = InvalidateRect(Some(strip), None, true.into());
+            true
+        };
+        if shown {
+            let _ = ShowWindow(strip, SW_SHOWNOACTIVATE);
         }
     }
 }
@@ -1722,6 +1800,16 @@ unsafe extern "system" fn strip_proc(
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            if lock().layered {
+                let mut paint = PAINTSTRUCT::default();
+                let _hdc = BeginPaint(window, &mut paint);
+                EndPaint(window, &paint);
+            } else {
+                paint_strip_plain(window);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             toggle_flyout();
             LRESULT(0)
