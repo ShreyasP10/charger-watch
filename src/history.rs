@@ -12,6 +12,9 @@ use crate::telemetry::Sample;
 const MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_POINTS: usize = 86_400;
 const SAVE_POINTS: usize = 7_200;
+/// 1-minute points kept for Week/Month charts (35 days).
+const LONG_MAX_AGE_MS: i64 = 35 * 24 * 60 * 60 * 1000;
+const LONG_MAX_POINTS: usize = 35 * 24 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Point {
@@ -23,24 +26,37 @@ pub struct Point {
 
 #[derive(Default)]
 pub struct History {
+    /// 1-second points, last 24 h.
     points: VecDeque<Point>,
+    /// 1-minute average points, last 35 days (Week/Month charts).
+    long: VecDeque<Point>,
+}
+
+fn read_points(path: &std::path::Path) -> Vec<Point> {
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let Ok(Value::Array(rows)) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    rows.iter().filter_map(point_from).collect()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 impl History {
     pub fn load() -> Self {
         let mut history = History::default();
         if let Some(path) = history_path() {
-            if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(Value::Array(rows)) = serde_json::from_slice::<Value>(&bytes) {
-                    for row in &rows {
-                        if let Some(point) = point_from(row) {
-                            history.points.push_back(point);
-                        }
-                    }
-                }
-            }
+            history.points = read_points(&path).into();
         }
-        history.prune(i64::MAX);
+        if let Some(path) = long_path() {
+            history.long = read_points(&path).into();
+        }
+        history.prune(now_ms());
         history
     }
 
@@ -62,6 +78,43 @@ impl History {
         while self.points.len() > MAX_POINTS {
             self.points.pop_front();
         }
+        let long_cutoff = now_ms.saturating_sub(LONG_MAX_AGE_MS);
+        while self.long.front().is_some_and(|p| p.t_ms < long_cutoff) {
+            self.long.pop_front();
+        }
+        while self.long.len() > LONG_MAX_POINTS {
+            self.long.pop_front();
+        }
+    }
+
+    /// Appends a 1-minute bucket point (replaces same-minute bucket if present).
+    pub fn push_long(&mut self, point: Point) {
+        if let Some(last) = self.long.back_mut() {
+            if last.t_ms / 60_000 == point.t_ms / 60_000 {
+                *last = point;
+                return;
+            }
+        }
+        self.long.push_back(point);
+        self.prune(point.t_ms);
+    }
+
+    /// Long (1-minute) points at or after `cutoff_ms`.
+    pub fn long_since(&self, cutoff_ms: i64) -> Vec<Point> {
+        self.long
+            .iter()
+            .filter(|p| p.t_ms >= cutoff_ms)
+            .cloned()
+            .collect()
+    }
+
+    /// 1-second points at or after `cutoff_ms`.
+    pub fn since(&self, cutoff_ms: i64) -> Vec<Point> {
+        self.points
+            .iter()
+            .filter(|p| p.t_ms >= cutoff_ms)
+            .cloned()
+            .collect()
     }
 
     /// Most recent points, oldest first (for charts).
@@ -71,6 +124,7 @@ impl History {
     }
 
     pub fn save(&self) {
+        self.save_long();
         let Some(path) = history_path() else { return };
         let rows: Vec<Value> = self
             .recent(SAVE_POINTS)
@@ -83,6 +137,23 @@ impl History {
                     "pct": p.percent,
                 })
             })
+            .collect();
+        let Ok(bytes) = serde_json::to_vec(&rows) else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let temporary = path.with_extension("tmp");
+        if std::fs::write(&temporary, bytes).is_ok() {
+            let _ = std::fs::rename(&temporary, &path);
+        }
+    }
+
+    fn save_long(&self) {
+        let Some(path) = long_path() else { return };
+        let rows: Vec<Value> = self
+            .long
+            .iter()
+            .map(|p| json!({"t": p.t_ms, "mw": p.mw, "temp": p.temp_c, "pct": p.percent}))
             .collect();
         let Ok(bytes) = serde_json::to_vec(&rows) else { return };
         if let Some(dir) = path.parent() {
@@ -113,6 +184,10 @@ pub fn app_dir() -> Option<PathBuf> {
 
 fn history_path() -> Option<PathBuf> {
     Some(app_dir()?.join("history.json"))
+}
+
+fn long_path() -> Option<PathBuf> {
+    Some(app_dir()?.join("history_long.json"))
 }
 
 #[cfg(test)]
