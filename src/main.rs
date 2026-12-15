@@ -19,9 +19,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::System::Time::{GetLocalTime, GetSystemTime, SYSTEMTIME};
+use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetCursorPos;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -62,8 +62,13 @@ struct App {
     last_note: Option<Instant>,
     full_notified: bool,
     low_notified: bool,
-    strip: HWND,
-    detail: HWND,
+    // Stored as usize: HWND is not Send in windows 0.62.
+    strip: usize,
+    detail: usize,
+}
+
+fn hwnd(value: usize) -> HWND {
+    HWND(value as *mut core::ffi::c_void)
 }
 
 static STATE: OnceLock<Mutex<App>> = OnceLock::new();
@@ -97,15 +102,15 @@ fn main() {
             last_note: None,
             full_notified: false,
             low_notified: false,
-            strip: HWND::default(),
-            detail: HWND::default(),
+            strip: 0,
+            detail: 0,
         }));
 
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let strip_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(strip_proc),
-            hInstance: instance,
+            hInstance: instance.into(),
             lpszClassName: w!("ChargerWatchStrip"),
             ..Default::default()
         };
@@ -113,7 +118,7 @@ fn main() {
         let detail_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(detail_proc),
-            hInstance: instance,
+            hInstance: instance.into(),
             lpszClassName: w!("ChargerWatchDetail"),
             ..Default::default()
         };
@@ -143,8 +148,8 @@ fn main() {
         );
         {
             let mut app = lock();
-            app.strip = strip;
-            app.detail = detail;
+            app.strip = strip.0 as usize;
+            app.detail = detail.0 as usize;
         }
 
         let _ = Shell_NotifyIconW(NIM_ADD, &tray_data(strip, "ChargerWatch", None));
@@ -291,7 +296,7 @@ fn tick(strip: HWND) {
             );
         }
         let _ = InvalidateRect(Some(strip), None, true.into());
-        let detail = lock().detail;
+        let detail = hwnd(lock().detail);
         if IsWindowVisible(detail).as_bool() {
             let _ = InvalidateRect(Some(detail), None, true.into());
         }
@@ -299,7 +304,7 @@ fn tick(strip: HWND) {
 }
 
 fn toggle_detail() {
-    let detail = lock().detail;
+    let detail = hwnd(lock().detail);
     unsafe {
         if IsWindowVisible(detail).as_bool() {
             let _ = ShowWindow(detail, SW_HIDE);
@@ -413,10 +418,10 @@ fn font(weight: i32) -> HFONT {
             0,
             0,
             DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECISION,
-            CLIP_DEFAULT_PRECISION,
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
             CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE,
+            0,
             w!("Segoe UI"),
         )
     }
@@ -462,10 +467,8 @@ fn paint_strip(window: HWND) {
 fn clock_text(t_ms: i64) -> String {
     // Local offset derived from the difference between local and UTC clocks.
     let offset = unsafe {
-        let mut local = SYSTEMTIME::default();
-        let mut utc = SYSTEMTIME::default();
-        GetLocalTime(&mut local);
-        GetSystemTime(&mut utc);
+        let local = GetLocalTime();
+        let utc = GetSystemTime();
         let secs = |t: &SYSTEMTIME| i64::from(t.wHour) * 3600 + i64::from(t.wMinute) * 60 + i64::from(t.wSecond);
         let mut diff = secs(&local) - secs(&utc);
         if diff > 43_200 { diff -= 86_400; }
