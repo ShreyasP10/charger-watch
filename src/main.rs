@@ -696,15 +696,15 @@ fn ensure_strip() {
             }
             let instance = GetModuleHandleW(None).ok();
             let created = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 w!("ChargerWatchStrip"),
                 None,
-                WS_CHILD,
+                WS_POPUP,
                 0,
                 0,
-                0,
-                0,
-                Some(bar),
+                1,
+                1,
+                None,
                 None,
                 instance.map(|h| h.into()),
                 None,
@@ -718,15 +718,15 @@ fn ensure_strip() {
                     ));
                     (
                         CreateWindowExW(
-                            WS_EX_NOACTIVATE,
+                            WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                             w!("ChargerWatchStrip"),
                             None,
-                            WS_CHILD,
+                            WS_POPUP,
                             0,
                             0,
-                            0,
-                            0,
-                            Some(bar),
+                            1,
+                            1,
+                            None,
                             None,
                             instance.map(|h| h.into()),
                             None,
@@ -800,10 +800,17 @@ fn ensure_strip() {
             RECT { left: x_screen, top: bar_rect.top, right: x_screen + width, bottom: bar_rect.bottom },
         );
         let size = SIZE { cx: width, cy: bar_h };
-        let local_x = x_screen - bar_rect.left;
         let changed = lock().strip_bounds != Some(bounds);
         if changed {
-            let _ = SetWindowPos(strip, Some(HWND_TOP), local_x, 0, width, bar_h, SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                strip,
+                Some(HWND_TOPMOST),
+                x_screen,
+                bar_rect.top,
+                width,
+                bar_h,
+                SWP_NOACTIVATE,
+            );
             lock().strip_bounds = Some(bounds);
         }
         let shown = if lock().layered {
