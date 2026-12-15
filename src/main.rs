@@ -623,7 +623,8 @@ fn draw_strip_glyphs(hdc: HDC, size: SIZE, dpi: i32, sample: &Sample, ink: COLOR
             let _ = SelectObject(hdc, brush);
         }
         let value: Vec<u16> = telemetry::strip_line(sample).encode_utf16().collect();
-        let _ = TextOutW(hdc, gx + gw + s(10), cy - s(7), &value);
+        let text_x = gx + gw + if sample.charging() { s(14) } else { s(10) };
+        let _ = TextOutW(hdc, text_x, cy - s(7), &value);
     }
 }
 
