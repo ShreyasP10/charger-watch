@@ -191,13 +191,13 @@ fn main() {
 
         let instance = GetModuleHandleW(None).unwrap_or_default();
         for (class, proc) in [
-            (w!("ChargerWatchStrip"), strip_proc as WNDPROC),
-            (w!("ChargerWatchFlyout"), flyout_proc as WNDPROC),
+            (w!("ChargerWatchStrip"), strip_proc),
+            (w!("ChargerWatchFlyout"), flyout_proc),
         ] {
             let window_class = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(proc),
-                hInstance: instance,
+                lpfnWndProc: proc,
+                hInstance: instance.into(),
                 lpszClassName: class,
                 ..Default::default()
             };
@@ -1793,7 +1793,7 @@ fn show_exit_menu(strip: HWND) {
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         if let Ok(menu) = CreatePopupMenu() {
-            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT_ID, w!("Exit"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT_ID as i32, w!("Exit"));
             let _ = SetForegroundWindow(strip);
             let _ = TrackPopupMenu(
                 menu,

@@ -1,6 +1,5 @@
 //! Per-user "Start with Windows" via HKCU\...\Run (no admin needed).
 
-use windows::Win32::Foundation::HKEY;
 use windows::Win32::System::Registry::*;
 use windows::core::PCWSTR;
 

@@ -95,8 +95,9 @@ impl History {
                 return;
             }
         }
+        let t_ms = point.t_ms;
         self.long.push_back(point);
-        self.prune(point.t_ms);
+        self.prune(t_ms);
     }
 
     /// Long (1-minute) points at or after `cutoff_ms`.
