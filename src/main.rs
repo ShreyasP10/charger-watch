@@ -27,7 +27,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -153,8 +155,22 @@ fn scaled(value: i32, dpi: i32) -> i32 {
     value * dpi / 96
 }
 
+fn dbg_log(message: &str) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::var_os("LOCALAPPDATA").map(|v| {
+            std::path::PathBuf::from(v).join("ChargerWatch").join("debug.log")
+        }).unwrap_or_else(|| std::path::PathBuf::from("cw-debug.log")))
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 fn main() {
     unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let _mutex = CreateMutexW(None, false.into(), w!("ChargerWatchSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -643,12 +659,16 @@ fn ensure_strip() {
             );
             match created {
                 Ok(window) => {
+                    dbg_log(&format!("strip created hwnd={:?}", window.0));
                     app.strip = window.0 as usize;
                     app.strip_parent = bar.0 as usize;
                     app.strip_bounds = None;
                     SetTimer(Some(window), TIMER_ID, 1000, None);
                 }
-                Err(_) => return,
+                Err(error) => {
+                    dbg_log(&format!("strip create failed: {error:?} code={:?}", error.code()));
+                    return;
+                }
             }
         }
         let strip = hwnd(app.strip);
@@ -706,6 +726,8 @@ fn ensure_strip() {
         }
         if render_strip(strip, size, dpi, &sample, dark) {
             let _ = ShowWindow(strip, SW_SHOWNOACTIVATE);
+        } else {
+            dbg_log(&format!("render_strip false size={size:?} dpi={dpi} bounds={bounds:?}"));
         }
     }
 }
