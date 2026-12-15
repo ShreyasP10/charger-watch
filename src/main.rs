@@ -125,6 +125,7 @@ struct App {
     pinned: bool,
     strip: usize,
     layered: bool,
+    strip_click_suppress: bool,
     flyout: usize,
     strip_parent: usize,
     strip_bounds: Option<(i32, i32, i32, i32)>,
@@ -198,6 +199,7 @@ fn main() {
             pinned: false,
             strip: 0,
             layered: false,
+            strip_click_suppress: false,
             flyout: 0,
             strip_parent: 0,
             strip_bounds: None,
@@ -1810,7 +1812,17 @@ unsafe extern "system" fn strip_proc(
             }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => {
+            toggle_flyout();
+            lock().strip_click_suppress = true;
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
+            // The down already toggled; ignore the matching up.
+            if lock().strip_click_suppress {
+                lock().strip_click_suppress = false;
+                return LRESULT(0);
+            }
             toggle_flyout();
             LRESULT(0)
         }
